@@ -10,7 +10,6 @@ from homeassistant.components.sensor import (
     SensorStateClass,
 )
 from homeassistant.const import CONF_NAME
-from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .const import (
     ATTR_CONFIDENCE,
@@ -36,9 +35,11 @@ from .const import (
     ATTR_SAMPLE_WINDOW_HOURS,
     DOMAIN,
     ENERGY_SCORE_PRIMARY,
+    HEALTH_STATES,
     HEALTH_STATE_INITIALIZING,
 )
-from .coordinator import ApplianceShieldCoordinator, ApplianceDiagnostics
+from .coordinator import ApplianceShieldCoordinator
+from .entity import ApplianceShieldBaseEntity
 
 
 async def async_setup_entry(hass, entry, async_add_entities) -> None:
@@ -52,37 +53,15 @@ async def async_setup_entry(hass, entry, async_add_entities) -> None:
     async_add_entities(entities)
 
 
-class ApplianceShieldEntity(CoordinatorEntity[ApplianceShieldCoordinator], SensorEntity):
-    """Base entity tied to the appliance coordinator."""
-
-    _attr_has_entity_name = True
-
-    def __init__(self, coordinator: ApplianceShieldCoordinator, entry_id: str, base_name: str | None) -> None:
-        super().__init__(coordinator)
-        self._entry_id = entry_id
-        self._base_name = base_name or "Appliance"
-
-    @property
-    def device_info(self) -> Dict[str, Any]:
-        metadata = self.coordinator.data.metadata if self.coordinator.data else {}
-        return {
-            "identifiers": {(DOMAIN, self._entry_id)},
-            "manufacturer": "Appliance Shield",
-            "name": self._base_name,
-            "model": str(metadata.get("appliance_type", "unknown")).replace("_", " ").title(),
-            "configuration_url": "https://github.com/nanakayjr/appliance_guard",
-        }
-
-    @property
-    def available(self) -> bool:
-        return super().available and self.coordinator.data is not None
+class ApplianceShieldEntity(ApplianceShieldBaseEntity, SensorEntity):
+    """Base sensor entity tied to the appliance coordinator."""
 
 
 class ApplianceShieldHealthSensor(ApplianceShieldEntity):
     """Enum sensor describing appliance health."""
 
     _attr_device_class = SensorDeviceClass.ENUM
-    _attr_options = [label for label, _ in (("initializing", 0), ("healthy", 1), ("attention", 2), ("critical", 3))]
+    _attr_options = list(HEALTH_STATES)
 
     def __init__(self, coordinator: ApplianceShieldCoordinator, entry_id: str, base_name: str | None) -> None:
         super().__init__(coordinator, entry_id, base_name)
@@ -157,7 +136,7 @@ class ApplianceShieldEnergyIndexSensor(ApplianceShieldEntity):
     """Numeric sensor exposing the raw EEI for automations."""
 
     _attr_state_class = SensorStateClass.MEASUREMENT
-    _attr_unit_of_measurement = "EEI"
+    _attr_native_unit_of_measurement = "EEI"
 
     def __init__(self, coordinator: ApplianceShieldCoordinator, entry_id: str, base_name: str | None) -> None:
         super().__init__(coordinator, entry_id, base_name)

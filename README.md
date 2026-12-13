@@ -56,7 +56,7 @@ You can re-open the flow later to adjust metadata or swap telemetry sources.
 
 ## Performance & Compliance Notes
 
-- Uses `DataUpdateCoordinator` with a default 5-minute interval (configurable via YAML option, see `SCAN_INTERVAL`).
+- Uses `DataUpdateCoordinator` with a default 5-minute interval (configurable via integration Options).
 - Relies on Home Assistant's state machine instead of direct device polling to stay async-safe.
 - Keeps only lightweight Python data structures (three fixed-size deques) per appliance.
 - Follows Home Assistant manifest requirements (versioning, config_flow, diagnostics, quality scale TBD).

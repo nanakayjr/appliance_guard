@@ -13,6 +13,7 @@ import voluptuous as vol
 from .const import (
     APPLIANCE_TYPES,
     CLIMATE_CLASSES,
+    CONF_AMBIENT_SENSOR,
     CONF_APPLIANCE_TYPE,
     CONF_CLIMATE_CLASS,
     CONF_ENERGY_SENSOR,
@@ -20,6 +21,7 @@ from .const import (
     CONF_POWER_SENSOR,
     CONF_TARGET_ANNUAL_KWH,
     CONF_VOLUME_LITERS,
+    CONF_WEATHER_ENTITY,
     DOMAIN,
 )
 
@@ -59,6 +61,12 @@ class ApplianceShieldConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                     vol.Optional(CONF_ENERGY_SENSOR): selector.selector(
                         {"entity": {"domain": "sensor", "device_class": "energy"}}
                     ),
+                    vol.Optional(CONF_AMBIENT_SENSOR): selector.selector(
+                        {"entity": {"domain": "sensor", "device_class": "temperature"}}
+                    ),
+                    vol.Optional(CONF_WEATHER_ENTITY): selector.selector(
+                        {"entity": {"domain": "weather"}}
+                    ),
                 }
             )
             return self.async_show_form(step_id="sources", data_schema=data_schema)
@@ -73,10 +81,6 @@ class ApplianceShieldConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         self._abort_if_unique_id_configured()
 
         return self.async_create_entry(title=data[CONF_NAME], data=data)
-
-    async def async_step_import(self, user_input: Dict[str, Any]) -> FlowResult:
-        """Support YAML import (structure mirrors user flow)."""
-        return await self.async_step_user(user_input)
 
     @staticmethod
     def async_get_options_flow(entry: config_entries.ConfigEntry) -> config_entries.OptionsFlow:

@@ -129,9 +129,10 @@ class CycleDetector:
     def _start_on_cycle(self, timestamp: datetime, power_w: float) -> None:
         self._compressor_running = True
         self._on_started = timestamp
-        self._current_sum_w = power_w if power_w is not None else POWER_RUNNING_THRESHOLD_W
-        self._current_samples = 1
-        self._current_peak_w = power_w or POWER_RUNNING_THRESHOLD_W
+        # Leave accumulators at zero so update() records the opening sample once.
+        self._current_sum_w = 0.0
+        self._current_samples = 0
+        self._current_peak_w = 0.0
         self._current_energy_kwh = 0.0
 
     def _finish_cycle(self, timestamp: datetime) -> Optional[CycleSummary]:

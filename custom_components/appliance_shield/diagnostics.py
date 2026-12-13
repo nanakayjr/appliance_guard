@@ -7,12 +7,19 @@ from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 
 from .const import (
+    CONF_AMBIENT_SENSOR,
     CONF_ENERGY_SENSOR,
     CONF_POWER_SENSOR,
+    CONF_WEATHER_ENTITY,
     DOMAIN,
 )
 
-REDACT_KEYS = {CONF_POWER_SENSOR, CONF_ENERGY_SENSOR}
+REDACT_KEYS = {
+    CONF_POWER_SENSOR,
+    CONF_ENERGY_SENSOR,
+    CONF_AMBIENT_SENSOR,
+    CONF_WEATHER_ENTITY,
+}
 
 
 def _serialize_coordinator(coordinator) -> dict:
@@ -31,5 +38,5 @@ async def async_get_config_entry_diagnostics(hass: HomeAssistant, entry):
     return {
         "config_entry": redacted_entry,
         "options": entry.options,
-        "diagnostics": _serialize_coordinator(coordinator),
+        "diagnostics": async_redact_data(_serialize_coordinator(coordinator), REDACT_KEYS),
     }

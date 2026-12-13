@@ -10,6 +10,7 @@ import logging
 
 from homeassistant.const import CONF_NAME, STATE_UNAVAILABLE, STATE_UNKNOWN
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers.storage import Store
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 from homeassistant.util import dt as dt_util
 
@@ -28,8 +29,10 @@ from .const import (
     CONF_VOLUME_LITERS,
     CONF_WEATHER_ENTITY,
     DEFAULT_SCAN_INTERVAL,
+    DEFAULT_STORAGE_VERSION,
     DOMAIN,
     MAX_HISTORY_MINUTES,
+    MIN_RESIDUAL_SAMPLES,
     POWER_RUNNING_THRESHOLD_W,
     POWER_SPIKE_PERSIST_SAMPLES,
     POWER_SPIKE_THRESHOLD_W,
@@ -38,7 +41,6 @@ from .const import (
 from .eei import compute_eei
 from .health import HealthEvaluator, HealthResult
 from .signal_processing import CycleDetector, CycleSummary
-from .storage import ApplianceShieldStorage
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -131,11 +133,12 @@ class ApplianceShieldCoordinator(DataUpdateCoordinator[ApplianceDiagnostics]):
         self._baseline = BaselineModel()
         self._ambient_model = AmbientModel()
         self._health = HealthEvaluator()
-        self._storage = ApplianceShieldStorage(hass, entry.entry_id)
+        self._store = Store(hass, DEFAULT_STORAGE_VERSION, f"{DOMAIN}_{entry.entry_id}")
         self._storage_loaded = False
         self._pending_save = False
         self._residual_stats = RunningStats()
         self._energy_residual_kwh: Optional[float] = None
+        self._residual_z: Optional[float] = None
         self._last_logged_day: Optional[str] = None
         self._last_cycle_summary: Optional[CycleSummary] = None
         # Debounce counters so a single noisy sample can't flip the health
@@ -157,18 +160,23 @@ class ApplianceShieldCoordinator(DataUpdateCoordinator[ApplianceDiagnostics]):
         self._baseline.reset()
         self._ambient_model = AmbientModel()
         self._residual_stats = RunningStats()
+        self._cycle_detector = CycleDetector()
+        self._power_history.clear()
+        self._energy_history.clear()
+        self._last_cycle_summary = None
         self._energy_residual_kwh = None
+        self._residual_z = None
         self._last_logged_day = None
         self._power_spike_streak = 0
         self._power_unavailable_streak = 0
         self._pending_save = True
-        await self._storage.async_save(self._serialize_state())
+        await self._store.async_save(self._serialize_state())
         await self.async_request_refresh()
 
     async def _ensure_storage_loaded(self) -> None:
         if self._storage_loaded:
             return
-        data = await self._storage.async_load()
+        data = await self._store.async_load() or {}
         self._baseline.load(data.get("baseline"))
         self._ambient_model.load(data.get("ambient"))
         self._residual_stats.load(data.get("residual_stats"))
@@ -182,7 +190,7 @@ class ApplianceShieldCoordinator(DataUpdateCoordinator[ApplianceDiagnostics]):
         power = self._state_to_float(self._power_entity)
         energy = self._state_to_float(self._energy_entity)
 
-        if power is None and energy is None:
+        if power is None and energy is None and not self._power_history and not self._energy_history:
             raise UpdateFailed("Neither power nor energy sensor is reporting numeric data")
 
         ambient_temp = self._ambient_temperature()
@@ -210,10 +218,33 @@ class ApplianceShieldCoordinator(DataUpdateCoordinator[ApplianceDiagnostics]):
             eei_result.reference_daily_kwh * 365 if eei_result.reference_daily_kwh else None
         )
 
-        residual_sigma = self._residual_stats.std
-        residual_z = None
-        if self._energy_residual_kwh is not None and residual_sigma not in (None, 0.0):
-            residual_z = self._energy_residual_kwh / residual_sigma
+        # Predict-then-update for daily residual: on a new day, score today's
+        # daily_energy against the prior EWMA and prior sigma before folding
+        # today's sample into either model.
+        day_key = now.date().isoformat()
+        pending_residual: Optional[float] = None
+        residual_sigma = (
+            self._residual_stats.std
+            if self._residual_stats.count >= MIN_RESIDUAL_SAMPLES
+            else None
+        )
+        if daily_energy is not None and self._last_logged_day != day_key:
+            prior_ewma = self._baseline.daily_energy_ewma
+            if prior_ewma is not None:
+                pending_residual = round(daily_energy - prior_ewma, 3)
+                self._energy_residual_kwh = pending_residual
+                self._residual_z = (
+                    pending_residual / residual_sigma
+                    if residual_sigma not in (None, 0.0)
+                    else None
+                )
+        elif (
+            self._residual_z is None
+            and self._energy_residual_kwh is not None
+            and residual_sigma not in (None, 0.0)
+        ):
+            self._residual_z = self._energy_residual_kwh / residual_sigma
+        residual_z = self._residual_z
 
         issues = self._evaluate_issues(power, daily_energy, runtime_ratio)
         health_result = self._health.evaluate(
@@ -231,11 +262,12 @@ class ApplianceShieldCoordinator(DataUpdateCoordinator[ApplianceDiagnostics]):
             self._baseline.update_cycle(
                 cycle_state.cycle_summary.on_minutes,
                 cycle_state.cycle_summary.off_minutes,
-                cycle_state.cycle_summary.energy_kwh,
             )
             self._last_cycle_summary = cycle_state.cycle_summary
             self._pending_save = True
-        self._update_daily_models(now, daily_energy, ambient_temp, runtime_ratio)
+        self._update_daily_models(
+            day_key, daily_energy, ambient_temp, runtime_ratio, pending_residual
+        )
 
         sample_window_hours = self._sample_window_hours()
         last_sample = self._power_history[-1][0] if self._power_history else now
@@ -271,7 +303,7 @@ class ApplianceShieldCoordinator(DataUpdateCoordinator[ApplianceDiagnostics]):
         )
 
         if self._pending_save:
-            await self._storage.async_save(self._serialize_state())
+            await self._store.async_save(self._serialize_state())
             self._pending_save = False
 
         return diagnostics
@@ -347,28 +379,22 @@ class ApplianceShieldCoordinator(DataUpdateCoordinator[ApplianceDiagnostics]):
     def _estimate_daily_energy_from_power(self) -> Optional[float]:
         if len(self._power_history) < 2:
             return None
-        oldest_time = self._power_history[0][0]
-        newest_time = self._power_history[-1][0]
-        coverage_hours = (newest_time - oldest_time).total_seconds() / 3600
-        if coverage_hours < 6:
-            return None
         samples = list(self._power_history)
         prev_time, prev_power = samples[0]
         energy_kwh = 0.0
+        integrated_hours = 0.0
         for timestamp, power in samples[1:]:
             delta_hours = (timestamp - prev_time).total_seconds() / 3600
-            if delta_hours <= 0:
-                prev_time, prev_power = timestamp, power
-                continue
-            if delta_hours > 1.0:
+            if delta_hours <= 0 or delta_hours > 1.0:
                 prev_time, prev_power = timestamp, power
                 continue
             avg_kw = ((prev_power + power) / 2.0) / 1000.0
             energy_kwh += avg_kw * delta_hours
+            integrated_hours += delta_hours
             prev_time, prev_power = timestamp, power
-        if energy_kwh <= 0 or coverage_hours <= 0:
+        if energy_kwh <= 0 or integrated_hours < 6:
             return None
-        daily = energy_kwh / coverage_hours * 24
+        daily = energy_kwh / integrated_hours * 24
         return round(daily, 3)
 
     def _estimate_runtime_ratio(self) -> Optional[float]:
@@ -380,25 +406,16 @@ class ApplianceShieldCoordinator(DataUpdateCoordinator[ApplianceDiagnostics]):
 
     def _update_daily_models(
         self,
-        now: datetime,
+        day_key: str,
         daily_energy: Optional[float],
         ambient_temp: Optional[float],
         runtime_ratio: Optional[float] = None,
+        pending_residual: Optional[float] = None,
     ) -> None:
-        if daily_energy is None:
+        if daily_energy is None or self._last_logged_day == day_key:
             return
-        day_key = now.date().isoformat()
-        if self._last_logged_day == day_key:
-            return
-        # Predict-then-update: capture the prior baseline and compare today's
-        # observation against *that* before letting it influence the EWMA.
-        # Comparing against the post-update value would let every sample
-        # partially explain away its own deviation, muting anomaly detection.
-        prior_ewma = self._baseline.daily_energy_ewma
-        if prior_ewma is not None:
-            residual = daily_energy - prior_ewma
-            self._energy_residual_kwh = round(residual, 3)
-            self._residual_stats.update(residual)
+        if pending_residual is not None:
+            self._residual_stats.update(pending_residual)
         self._baseline.update_daily_energy(day_key, daily_energy)
         self._baseline.update_daily_runtime_ratio(runtime_ratio)
         if ambient_temp is not None:

@@ -18,7 +18,9 @@
         "description": "Select the existing sensor entities that expose power (W) and cumulative energy (kWh).",
         "data": {
           "power_entity_id": "Power sensor (W)",
-          "energy_entity_id": "Energy sensor (kWh)"
+          "energy_entity_id": "Energy sensor (kWh)",
+          "ambient_sensor_id": "Ambient temperature sensor (optional)",
+          "weather_entity_id": "Weather entity fallback (optional)"
         }
       }
     },

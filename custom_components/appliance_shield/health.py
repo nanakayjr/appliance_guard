@@ -6,7 +6,16 @@ from dataclasses import dataclass
 from typing import List, Optional
 
 from .baseline import BaselineModel
-from .const import DOOR_OPEN_RUNTIME_RATIO, DOOR_OPEN_TOFF_MINUTES_ABS
+from .const import (
+    DOOR_OPEN_RUNTIME_RATIO,
+    DOOR_OPEN_TOFF_MINUTES_ABS,
+    HEALTH_STATE_ATTENTION,
+    HEALTH_STATE_CRITICAL,
+    HEALTH_STATE_HEALTHY,
+    HEALTH_STATE_INITIALIZING,
+    RESIDUAL_SIGMA_ATTENTION,
+    RESIDUAL_SIGMA_CRITICAL,
+)
 from .signal_processing import CycleSummary
 
 
@@ -63,9 +72,9 @@ class HealthEvaluator:
 
         if residual_z is not None:
             score -= min(40, abs(residual_z) * 5)
-            if abs(residual_z) >= 5:
+            if abs(residual_z) >= RESIDUAL_SIGMA_CRITICAL:
                 working_issues.append("energy_residual_extreme")
-            elif abs(residual_z) >= 3:
+            elif abs(residual_z) >= RESIDUAL_SIGMA_ATTENTION:
                 working_issues.append("energy_residual_anomaly")
 
         # Static energy-deviation flags raised by the coordinator (computed
@@ -127,7 +136,7 @@ class HealthEvaluator:
         if "power_sensor_unavailable_persistent" in working_issues:
             score -= 25
 
-        state = "healthy"
+        state = HEALTH_STATE_HEALTHY
         has_critical = any(tag in working_issues for tag in CRITICAL_TAGS)
         # A power spike only escalates to critical once it has been observed
         # for multiple consecutive refreshes; a single noisy sample (e.g. a
@@ -136,9 +145,11 @@ class HealthEvaluator:
             has_critical = True
 
         if has_critical:
-            state = "critical"
+            state = HEALTH_STATE_CRITICAL
         elif any(tag in working_issues for tag in ATTENTION_TAGS):
-            state = "attention"
+            state = HEALTH_STATE_ATTENTION
+        elif "insufficient_energy_window" in working_issues or "runtime_unknown" in working_issues:
+            state = HEALTH_STATE_INITIALIZING
 
         score = max(0.0, min(100.0, round(score, 1)))
         return HealthResult(

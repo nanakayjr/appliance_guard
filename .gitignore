@@ -1,5 +1,28 @@
+# Python & tests
 __pycache__/
 *.py[cod]
+.pytest_cache/
+.coverage
+htmlcov/
+.mypy_cache/
+.ruff_cache/
+
+# Virtual environments & editors/OS
 .venv/
+venv/
 .vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# Local scratch & AI agent files
 RELEASE_NOTES.md
+update.md
+AGENTS.md
+CLAUDE.md
+GEMINI.md
+REPO_MAP.md
+.agents/
+.claude/
+.gemini/
+.cursor/
